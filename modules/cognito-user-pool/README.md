@@ -1,6 +1,6 @@
 # cognito-user-pool
 
-建一個 Cognito user pool、選填的 prefix domain（hosted UI）、選填的 resource server、多個 app client，以及選填的 REGIONAL WAF 關聯。client 分兩種：`public` 沒有 client secret，只用 authorization code flow（搭配 PKCE），適合 SPA 與行動 app；`confidential` 有 client secret，給在伺服器端代替 App 呼叫 Cognito 的後端用（見〈後端代為登入〉）。`issuer_url` 與 `client_ids` 直接接到 `apigateway-http` 的 JWT authorizer。
+建一個 Cognito user pool、它的 prefix domain（hosted UI）、選填的 resource server，以及多個 public app client。client 沒有 client secret，只用 authorization code flow（搭配 PKCE），適合 SPA 與行動 app。`issuer_url` 與 `client_ids` 直接接到 `apigateway-http` 的 JWT authorizer。
 
 ## 用法
 
@@ -34,9 +34,9 @@ module "auth" {
 
 | 項目 | 值 |
 |---|---|
-| client secret | `public` 不產生；`confidential` 產生，secret 會存在 state 裡 |
-| OAuth flow | `public` 只有 `code`，不准 implicit 與 client credentials；`confidential` 不開 OAuth；identity provider 只有 `COGNITO` |
-| auth flow | `public` 固定 `ALLOW_USER_SRP_AUTH`、`ALLOW_REFRESH_TOKEN_AUTH`；`confidential` 是 `auth_flows` 列的再加 `ALLOW_REFRESH_TOKEN_AUTH`，不開 `CUSTOM_AUTH` |
+| client secret | 不產生（`generate_secret = false`），state 裡沒有 secret |
+| OAuth flow | 只有 `code`，不准 implicit 與 client credentials；identity provider 只有 `COGNITO` |
+| auth flow | `ALLOW_USER_SRP_AUTH`、`ALLOW_REFRESH_TOKEN_AUTH`，不准明文密碼的 `USER_PASSWORD_AUTH` |
 | 帳號列舉 | `prevent_user_existence_errors = "ENABLED"` |
 | token | 開 token revocation；access 與 ID token 以分鐘計、refresh token 以天計 |
 | MFA | 只用 TOTP，`mfa = "OFF"` 時不設定 |
@@ -45,59 +45,20 @@ module "auth" {
 | 使用者名稱 | 不分大小寫 |
 | tag | 給定的 `tags` 加上 `Name` |
 
-## 後端代為登入（不設網域）
-
-App 不直接連 Cognito，改成呼叫自己的後端；後端在 VPC 裡經 interface endpoint（PrivateLink，`com.amazonaws.<region>.cognito-idp`）呼叫 Cognito。設了網域的 user pool 不能經 PrivateLink 存取，所以這種用法不設 `domain_prefix`，也就沒有 hosted UI。登入表單、第一次登入改密碼、忘記密碼都由 App 與後端自己做。
-
-```hcl
-module "auth" {
-  source = "..."
-
-  name        = "alpha-dev-users"
-  web_acl_arn = module.cognito_waf.web_acl_arn # REGIONAL scope，跟 user pool 同一個 region
-
-  clients = {
-    api = {
-      type       = "confidential"
-      auth_flows = ["USER_PASSWORD_AUTH"]
-    }
-  }
-}
-```
-
-**`auth_flows` 怎麼選**：
-
-| 值 | 呼叫的 API | 說明 |
-|---|---|---|
-| `USER_PASSWORD_AUTH` | `InitiateAuth` | 後端把使用者的密碼送給 Cognito，要帶 `SECRET_HASH` |
-| `ADMIN_USER_PASSWORD_AUTH` | `AdminInitiateAuth` | 同上，但呼叫端還要有 IAM 權限（`cognito-idp:AdminInitiateAuth`），只有 secret 也用不了 |
-| `USER_SRP_AUTH` | `InitiateAuth` | 密碼不送給 Cognito，後端要自己算 SRP |
-
-第一次登入改密碼（`NEW_PASSWORD_REQUIRED` challenge）與忘記密碼（`ForgotPassword`、`ConfirmForgotPassword`）不需要另外開 flow，但 `confidential` client 呼叫這些 API 時都要帶 `SECRET_HASH`。
-
-**client secret**：`client_secrets` 是 sensitive 輸出，plan 會遮住，但 **state 裡是明文**，state 要放在加密、權限受控的地方。呼叫端把它寫進 Secrets Manager，只讓後端的 role 讀得到；不要放進環境變數、tfvars 或 SSM 的 String 參數。
-
-**WAF**：`web_acl_arn` 把 REGIONAL web ACL 直接關聯到 user pool，用來擋直接打 Cognito 公開端點的流量；web ACL 用 `waf-web-acl`（`scope = "REGIONAL"`）建。設計規則時要注意：後端經 PrivateLink 送來的請求如果也會經過這個 web ACL（**未查證**），所有使用者的登入都會來自後端那幾個私有 IP，以 IP 為單位的限流規則會把全部使用者一起擋掉。對使用者的限流放在 App 前面那層（例如 CloudFront 的 WAF）比較安全。
-
-**寄信**：忘記密碼的驗證碼也算在 `COGNITO_DEFAULT` 每天 50 封的額度裡（見〈注意〉）。
-
-這些是照 AWS 文件寫的，module 只有 `terraform test`（mock provider）的驗證，還沒在 AWS 上 apply 過。
-
 ## 注意
 
 - `COGNITO_DEFAULT` 每個帳號每天最多寄 50 封信（每天 UTC 09:00 重算），邀請信、驗證碼、忘記密碼都算在內。sit 做大量註冊測試會撞到；正式上線要換 SES，這個 module 目前不支援。
 - `deletion_protection` 預設開啟。destroy 前先改成 `false` 並 apply 一次。
 - `domain_prefix` 在同一個 region 內要唯一，已經被別的帳號用掉時 apply 會失敗。
-- 0.1.0 的網域位址是 `aws_cognito_user_pool_domain.this`，現在是 `this[0]`。module 裡有 `moved` block，有設 `domain_prefix` 的呼叫端換版不會重建網域。
 - `admin_create_user_only = true`（預設）時使用者只能由管理者建立，Cognito 會寄含臨時密碼的邀請信。
 - `sign_in_attributes` 有 `phone_number` 時，module 不設定 SMS，電話要由管理者標成已驗證；只用 `email` 最單純。
-- `public` client 在前端用 hosted UI 登入時要帶 PKCE（`code_challenge`）；Cognito 不會強制，這是前端的責任。
+- 前端用 hosted UI 登入時要帶 PKCE（`code_challenge`）；Cognito 不會強制，這是前端的責任。
 - JWT authorizer 的 `audience` 要填 `client_ids` 裡的 ID。Cognito 的 access token 沒有 `aud` claim，API Gateway 改比對 `client_id`。
 - 這個 module 只做過離線的靜態驗證，還沒在真實帳號 apply 過。
 
 ## 刻意不做
 
-identity pool、社群登入與 SAML／OIDC IdP、Lambda trigger、custom domain（用 prefix domain）、SES、managed login branding、SMS MFA 與 email MFA、advanced security（threat protection）。
+confidential client（有 client secret）、identity pool、社群登入與 SAML／OIDC IdP、Lambda trigger、custom domain（用 prefix domain）、SES、managed login branding、SMS MFA 與 email MFA、advanced security（threat protection）。
 
 <!-- BEGIN_TF_DOCS -->
 ## 輸入
@@ -111,10 +72,9 @@ identity pool、社群登入與 SAML／OIDC IdP、Lambda trigger、custom domain
 | `mfa` | `string` | `"OPTIONAL"` | 否 | MFA 設定：`OFF`、`OPTIONAL`、`ON`（預設 `OPTIONAL`）。只用 TOTP（authenticator app），不用 SMS 或 email。 |
 | `password_policy` | `object` | `{}` | 否 | 密碼規則。`minimum_length` 12–99（預設 12）；預設要求大小寫與數字、不要求符號；`temporary_password_validity_days` 1–365（預設 7），是管理者建立的臨時密碼有效天數。 |
 | `deletion_protection` | `bool` | `true` | 否 | 是否開啟刪除保護（預設 `true`）。要 destroy 前先改成 `false` 並 apply 一次。 |
-| `domain_prefix` | `string` | `null` | 否 | hosted UI 的 prefix domain，網址是 `https://<domain_prefix>.auth.<region>.amazoncognito.com`。1–63 字元，限小寫英數字與 `-`，頭尾不能是 `-`，不能含 `aws`、`amazon`、`cognito`。在同一個 region 內必須唯一。`null` 時不建網域，也就沒有 hosted UI；設了網域的 user pool 不能經 PrivateLink 存取，要走 PrivateLink 就不要設。`public` client 需要網域。 |
-| `web_acl_arn` | `string` | `null` | 否 | 直接關聯到 user pool 的 WAF web ACL，必須是同一個 region、REGIONAL scope 的 ARN（`arn:aws:wafv2:<region>:<帳號>:regional/webacl/...`）。`null` 時不關聯。 |
+| `domain_prefix` | `string` | 無 | 是 | hosted UI 的 prefix domain，網址是 `https://<domain_prefix>.auth.<region>.amazoncognito.com`。1–63 字元，限小寫英數字與 `-`，頭尾不能是 `-`，不能含 `aws`、`amazon`、`cognito`。在同一個 region 內必須唯一。 |
 | `resource_servers` | `map(object)` | `{}` | 否 | resource server 的 identifier（1–256 字元，限英數字與 `._:/-`）對應 `{ name, scopes }`。`scopes` 是 scope 名稱（1–256 字元，不含 `/`）對應說明。client 用 `<identifier>/<scope>` 要求這些 scope。 |
-| `clients` | `map(object)` | 無 | 是 | client 名稱（1–128 字元，限英數字、`_`、`-`）對應 app client。`type`（預設 `public`）：`public` 沒有 client secret，只用 authorization code flow 加 PKCE，需要 `domain_prefix`；`confidential` 有 client secret，不用 OAuth，給在伺服器端直接呼叫 Cognito API 的後端用。`public` 的欄位：`callback_urls`（至少一個）、`logout_urls`，都必須是 `https://`，只有 `http://localhost` 例外；`scopes`（至少一個）是 `openid`、`email`、`profile` 或 `<resource server>/<scope>`。`confidential` 的欄位：`auth_flows`（至少一個）是 `USER_SRP_AUTH`、`USER_PASSWORD_AUTH`、`ADMIN_USER_PASSWORD_AUTH` 的組合，module 另外加上 refresh token；`callback_urls`、`logout_urls`、`scopes` 不能給。兩種都有：`access_token_minutes`、`id_token_minutes` 5–1440（預設 60）；`refresh_token_days` 1–3650（預設 30）。 |
+| `clients` | `map(object)` | 無 | 是 | client 名稱（1–128 字元，限英數字、`_`、`-`）對應 public app client（沒有 client secret，只用 authorization code flow 加 PKCE）。欄位：`callback_urls`（至少一個）、`logout_urls`，都必須是 `https://`，只有 `http://localhost` 例外；`scopes` 是 `openid`、`email`、`profile` 或 `<resource server>/<scope>`；`access_token_minutes`、`id_token_minutes` 5–1440（預設 60）；`refresh_token_days` 1–3650（預設 30）。 |
 | `tags` | `map(string)` | `{}` | 否 | user pool 的 tag；`Name` 由 module 加上。 |
 
 ## 輸出
@@ -125,8 +85,7 @@ identity pool、社群登入與 SAML／OIDC IdP、Lambda trigger、custom domain
 | `user_pool_arn` | user pool 的 ARN。 |
 | `issuer_url` | token 的 issuer（`https://cognito-idp.<region>.amazonaws.com/<pool id>`），給 `apigateway-http` 的 JWT authorizer。 |
 | `client_ids` | client 名稱對應 client ID，給 JWT authorizer 的 `audience` 與前端設定。 |
-| `client_secrets` | `confidential` client 的名稱對應 client secret（sensitive）；沒有 `confidential` client 時是空的 map。 |
-| `hosted_ui_url` | hosted UI 的網址（`https://<domain_prefix>.auth.<region>.amazoncognito.com`）；沒設 `domain_prefix` 時為 `null`。 |
+| `hosted_ui_url` | hosted UI 的網址（`https://<domain_prefix>.auth.<region>.amazoncognito.com`）。 |
 <!-- END_TF_DOCS -->
 
 ## 測試
