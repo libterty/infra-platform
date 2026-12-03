@@ -73,37 +73,58 @@ variable "origins" {
       read_timeout      = optional(number, 30)
       keepalive_timeout = optional(number, 5)
     }))
+    vpc = optional(object({
+      arn               = string
+      https_port        = optional(number, 443)
+      read_timeout      = optional(number, 30)
+      keepalive_timeout = optional(number, 5)
+    }))
   }))
-  description = "key 是 origin ID（behavior 用它指定 origin），至少一個。欄位：`type`（`s3` 時 module 建一個 OAC；`custom` 時固定 `https-only` 與 TLSv1.2）、`domain_name`（`s3` 要給 bucket 的 regional domain name，不能是 website endpoint；`custom` 只給主機名稱，不含 `https://` 與路徑）、`origin_path`（以 `/` 開頭、不以 `/` 結尾）、`custom`（只有 `custom` 能給：`https_port` 預設 443、`read_timeout` 預設 30 秒（1–180）、`keepalive_timeout` 預設 5 秒（1–180））。"
+  description = "key 是 origin ID（behavior 用它指定 origin），至少一個。欄位：`type`（`s3` 時 module 建一個 OAC；`custom` 時固定 `https-only` 與 TLSv1.2；`vpc` 時 module 建一個 VPC origin，同樣固定 `https-only` 與 TLSv1.2）、`domain_name`（`s3` 要給 bucket 的 regional domain name，不能是 website endpoint；`custom` 與 `vpc` 只給主機名稱，不含 `https://` 與路徑；`vpc` 的主機名稱只用在 TLS 的 SNI 與憑證比對，要被 origin 的憑證涵蓋，不需要 DNS record）、`origin_path`（以 `/` 開頭、不以 `/` 結尾）、`custom`（只有 `custom` 能給：`https_port` 預設 443、`read_timeout` 預設 30 秒（1–180）、`keepalive_timeout` 預設 5 秒（1–180））、`vpc`（`vpc` 必填，其他型態不能給：`arn` 是 internal ALB、NLB 或 EC2 instance 的 ARN；`https_port`、`read_timeout`、`keepalive_timeout` 的預設值與範圍同 `custom`）。"
   validation {
     condition = length(var.origins) > 0 && alltrue([
-      for k, o in var.origins : can(regex("^[A-Za-z0-9_-]{1,63}$", k)) && contains(["s3", "custom"], o.type)
+      for k, o in var.origins : can(regex("^[A-Za-z0-9_-]{1,63}$", k)) && contains(["s3", "custom", "vpc"], o.type)
     ])
-    error_message = "origins needs at least one entry; keys must be 1-63 chars of letters, digits, _ or -, and type must be s3 or custom."
+    error_message = "origins needs at least one entry; keys must be 1-63 chars of letters, digits, _ or -, and type must be s3, custom or vpc."
   }
   validation {
     condition = alltrue([
       for o in values(var.origins) : o.type != "s3" || (
-        o.custom == null && can(regex("^[a-z0-9][a-z0-9.-]*\\.s3(\\.[a-z0-9-]+)?\\.amazonaws\\.com$", o.domain_name))
+        o.custom == null && o.vpc == null && can(regex("^[a-z0-9][a-z0-9.-]*\\.s3(\\.[a-z0-9-]+)?\\.amazonaws\\.com$", o.domain_name))
       )
     ])
-    error_message = "An s3 origin needs a bucket regional domain name (<bucket>.s3.<region>.amazonaws.com, not a website endpoint) and no custom block."
+    error_message = "An s3 origin needs a bucket regional domain name (<bucket>.s3.<region>.amazonaws.com, not a website endpoint) and no custom or vpc block."
   }
   validation {
     condition = alltrue([
-      for o in values(var.origins) : o.type != "custom" || can(regex("^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,63}$", o.domain_name))
+      for o in values(var.origins) : o.type == "s3" || can(regex("^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,63}$", o.domain_name))
     ])
-    error_message = "A custom origin domain_name must be a host name only, without https:// or a path."
+    error_message = "A custom or vpc origin domain_name must be a host name only, without https:// or a path."
   }
   validation {
     condition = alltrue([
-      for o in values(var.origins) : o.custom == null ? true : (
-        o.custom.https_port >= 1 && o.custom.https_port <= 65535 &&
-        o.custom.read_timeout >= 1 && o.custom.read_timeout <= 180 &&
-        o.custom.keepalive_timeout >= 1 && o.custom.keepalive_timeout <= 180
+      for o in values(var.origins) : o.type != "custom" || o.vpc == null
+    ])
+    error_message = "A custom origin takes no vpc block."
+  }
+  validation {
+    condition = alltrue([
+      for o in values(var.origins) : o.type != "vpc" || (
+        o.custom == null && o.vpc != null &&
+        can(regex("^arn:aws[a-z-]*:(elasticloadbalancing:[a-z0-9-]+:[0-9]{12}:loadbalancer/(app|net)/[A-Za-z0-9-]+/[0-9a-f]+|ec2:[a-z0-9-]+:[0-9]{12}:instance/i-[0-9a-f]+)$", try(o.vpc.arn, "")))
       )
     ])
-    error_message = "custom.https_port must be 1-65535; read_timeout and keepalive_timeout must be 1-180 seconds."
+    error_message = "A vpc origin needs a vpc block whose arn is an Application Load Balancer, Network Load Balancer or EC2 instance ARN, and no custom block."
+  }
+  validation {
+    condition = alltrue([
+      for c in flatten([for o in values(var.origins) : [for x in [o.custom, o.vpc] : x if x != null]]) : (
+        c.https_port >= 1 && c.https_port <= 65535 &&
+        c.read_timeout >= 1 && c.read_timeout <= 180 &&
+        c.keepalive_timeout >= 1 && c.keepalive_timeout <= 180
+      )
+    ])
+    error_message = "custom and vpc https_port must be 1-65535; read_timeout and keepalive_timeout must be 1-180 seconds."
   }
   validation {
     condition = alltrue([
@@ -112,8 +133,8 @@ variable "origins" {
     error_message = "origin_path must start with / and must not end with /."
   }
   validation {
-    condition     = alltrue([for k, o in var.origins : o.type != "s3" || length("${var.name}-${k}") <= 64])
-    error_message = "The OAC name <name>-<origin key> of every s3 origin must be at most 64 chars."
+    condition     = alltrue([for k, o in var.origins : o.type == "custom" || length("${var.name}-${k}") <= 64])
+    error_message = "The OAC or VPC origin name <name>-<origin key> of every s3 or vpc origin must be at most 64 chars."
   }
 }
 
@@ -123,13 +144,13 @@ variable "origin_verify" {
     header_name = string
   })
   default     = null
-  description = "在一個 `custom` origin 的回源請求加上 origin verify header，`null` 時不加。欄位：`origin`（`origins` 裡 `type = \"custom\"` 的 key）、`header_name`（例如 `X-Origin-Verify`）。值由 `origin_verify_header_value` 給，兩者要一起給或一起不給。"
+  description = "在一個 `custom` 或 `vpc` origin 的回源請求加上 origin verify header，`null` 時不加。欄位：`origin`（`origins` 裡 `type` 是 `custom` 或 `vpc` 的 key）、`header_name`（例如 `X-Origin-Verify`）。值由 `origin_verify_header_value` 給，兩者要一起給或一起不給。"
   validation {
     condition = var.origin_verify == null ? true : (
-      try(var.origins[var.origin_verify.origin].type, "") == "custom" &&
+      contains(["custom", "vpc"], try(var.origins[var.origin_verify.origin].type, "")) &&
       can(regex("^[A-Za-z0-9-]{1,64}$", var.origin_verify.header_name))
     )
-    error_message = "origin_verify.origin must be a custom origin in origins, and header_name must be 1-64 chars of letters, digits or -."
+    error_message = "origin_verify.origin must be a custom or vpc origin in origins, and header_name must be 1-64 chars of letters, digits or -."
   }
   validation {
     condition     = (var.origin_verify == null) == nonsensitive(var.origin_verify_header_value == null)

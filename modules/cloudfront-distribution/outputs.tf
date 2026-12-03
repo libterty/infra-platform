@@ -22,3 +22,8 @@ output "oac_ids" {
   value       = { for k, o in aws_cloudfront_origin_access_control.this : k => o.id }
   description = "`s3` origin 的 key 對應 OAC ID。"
 }
+
+output "vpc_origin_ids" {
+  value       = { for k, o in aws_cloudfront_vpc_origin.this : k => o.id }
+  description = "`vpc` origin 的 key 對應 VPC origin ID。"
+}
