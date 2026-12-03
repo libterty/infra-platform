@@ -26,7 +26,28 @@ resource "aws_db_proxy" "this" {
     secret_arn  = local.master_secret_arn
   }
 
+  # Application accounts. Clients connect with an IAM token, so they never hold
+  # the password and a password rotation cannot fail them; the Proxy uses the
+  # secret only for its own connections to the database.
+  dynamic "auth" {
+    for_each = var.proxy.auth_secret_arns
+
+    content {
+      auth_scheme = "SECRETS"
+      iam_auth    = "REQUIRED"
+      secret_arn  = auth.value
+    }
+  }
+
   tags = merge(var.tags, { Name = var.name })
+
+  lifecycle {
+    # The master secret ARN is only known once the DB exists, so this cannot be a variable validation.
+    precondition {
+      condition     = !contains(var.proxy.auth_secret_arns, local.master_secret_arn)
+      error_message = "proxy.auth_secret_arns must not include the master user secret; the module already registers it."
+    }
+  }
 
   depends_on = [aws_cloudwatch_log_group.proxy]
 }

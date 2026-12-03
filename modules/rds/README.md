@@ -52,7 +52,7 @@ module "db" {
 
 - **`rds` 與 Aurora 互換是資料遷移，不是改一個變數。** 兩者的資源型別不同，互換會變成 destroy 再 create，然後被 `deletion_protection` 擋下。要換就先用 snapshot 還原或 DMS 搬資料，再切換呼叫端的連線設定。
 - **一般 RDS 的端點是 `aws_db_instance.this.address`，不是 `.endpoint`**（後者是 `host:port`）。`writer_endpoint` 與 `reader_endpoint` 都不帶 port，port 看 `port` 輸出。
-- **密碼由 RDS 放在 Secrets Manager**（`manage_master_user_password = true`），module 沒有任何 password 變數。`master_user_secret_arn` 是 master 帳號的 secret。應用程式直接用 master 帳號有風險：權限過大、secret 輪替時連線會斷。第一版不處理應用程式專用帳號，需要的話自己在資料庫裡建。
+- **密碼由 RDS 放在 Secrets Manager**（`manage_master_user_password = true`），module 沒有任何 password 變數。`master_user_secret_arn` 是 master 帳號的 secret。應用程式直接用 master 帳號有風險：權限過大、secret 輪替時連線會斷。經過 Proxy 的應用程式改用自己的帳號，見〈應用程式帳號〉。
 - **Proxy 的 role 與讀 secret 的 policy 都不在這個 module。** role 由 `iam-base` 建，讀 master secret 的 policy 在 secret 存在之後由 `iam-app` 附加。
 - `proxy.role_arn` 宣告成 `optional(string)`，再由 validation 擋 null。原因是必填屬性缺漏時，Terraform 在型別轉換階段就報錯，負向測試沒辦法驗證這個錯誤。
 - `app_endpoint` 與 `app_reader_endpoint` 是給應用程式的端點：有 Proxy 時是 Proxy（reader 優先用 read-only endpoint，沒有就用 Proxy 本身），沒有 Proxy 時是 DB 本身。
@@ -67,7 +67,8 @@ module "db" {
 ## 刻意不做
 
 - 一般 RDS 的 read replica、RDS Multi-AZ DB cluster、同一個 cluster 混用 provisioned 與 serverless instance。
-- 應用程式專用帳號與 Proxy 的 IAM 認證。
+- 建立應用程式帳號：資料庫裡的帳號與它的 secret 都由呼叫端建立，module 只把 secret 交給 Proxy（見〈應用程式帳號〉）。
+- Proxy 連資料庫那一段的 IAM 認證（`default_auth_scheme = "IAM_AUTH"`）。
 - MySQL。
 - 任何 IAM 資源與 security group，以及自行產生密碼的資源（`scripts/validate.sh` 的 S4、S7 會擋）。
 
@@ -114,6 +115,7 @@ module "db" {
 | `reader_endpoint` | reader 的 host：`rds` 等於 `writer_endpoint`，Aurora 是 cluster 的 `reader_endpoint`。 |
 | `has_reader` | 至少有一個 reader 時為 `true`：`rds` 一律 `false`，Aurora 是 `reader_count > 0`。 |
 | `proxy_endpoint` | RDS Proxy 端點；沒開 Proxy 時為 `null`。 |
+| `proxy_resource_id` | RDS Proxy 的 resource ID（`prx-` 開頭），呼叫端寫 `rds-db:connect` 的 resource ARN 時要用；沒開 Proxy 時為 `null`。 |
 | `app_endpoint` | 應用程式寫入要連的 host：有 Proxy 時是 Proxy，否則是 writer。 |
 | `app_reader_endpoint` | 應用程式讀取要連的 host：有 Proxy read-only endpoint 用它；有 Proxy 沒有 read-only 用 Proxy；沒開 Proxy 用 `reader_endpoint`。 |
 | `port` | PostgreSQL port（數字，`5432`）。 |
@@ -142,6 +144,46 @@ module "db" {
 | `max_connections_percent` | `50` | 連線池上限，佔 DB `max_connections` 的百分比 |
 | `max_idle_connections_percent` | `25` | 閒置連線上限，佔 DB `max_connections` 的百分比 |
 | `debug_logging` | `false` | 是否開 debug log |
+| `auth_secret_arns` | `[]` | 應用程式帳號的 Secrets Manager secret ARN，每一個在 Proxy 加一個 `iam_auth = "REQUIRED"` 的 auth。不能重複，也不能放 master 的 secret；有給時 `require_tls` 必須是 `true`。見〈應用程式帳號〉 |
+
+## 應用程式帳號（`proxy.auth_secret_arns`）
+
+Proxy 預設只認得 master 帳號。應用程式要用自己的資料庫帳號經過 Proxy（例如一般 API 用受 RLS 限制的帳號、管理工具用另一個帳號），就把那些帳號的 secret ARN 放進 `auth_secret_arns`。master 那個 auth 維持原樣，所以沒給 `auth_secret_arns` 的呼叫端換版不會有任何變更。
+
+### 連線方式：應用程式用 IAM token，不拿密碼
+
+每個應用程式帳號的 auth 都是 `auth_scheme = "SECRETS"`、`iam_auth = "REQUIRED"`，分成兩段：
+
+| 段落 | 認證方式 |
+|---|---|
+| 應用程式 → Proxy | IAM token（`generate-db-auth-token` 對 Proxy 端點簽出來的，有效 15 分鐘），連線要用 TLS |
+| Proxy → 資料庫 | Proxy 從 Secrets Manager 讀這個帳號的 secret，用裡面的密碼連 |
+
+應用程式不讀 secret、手上沒有密碼，密碼只存在 Secrets Manager 跟 Proxy 裡。
+
+這樣設計是為了密碼輪替時不斷線。如果應用程式拿密碼連 Proxy，輪替後會有一段時間連不上：Proxy 各節點刷新 secret 不是同時完成，同一秒的連線可能遇到新密碼，也可能遇到舊密碼，應用程式不管拿哪一版都可能被拒，重試也救不回來。另一個專案實測過這段時間有 23–41 秒；同一次輪替裡，改用 IAM token 連 Proxy 的連線 25 次全部成功，同一秒用密碼連的失敗 6 次。
+
+### 應用程式帳號的 secret 不要開自動輪替
+
+應用程式不拿密碼，所以應用程式帳號的密碼不需要頻繁更換。如果還是開了自動輪替，Proxy 連資料庫那一段在輪替時可能連不上（Proxy 還拿著舊密碼，資料庫已經換成新的），而且這件事**沒有實測過**。master 帳號的輪替不影響應用程式帳號。
+
+不要用 Secrets Manager 的 alternating users 輪替：每輪替一次，secret 裡的帳號名稱就會換一次，但 Proxy 是用帳號名稱對應 auth 的，應用程式連線時指定的帳號名稱就會跟著失效。
+
+### 呼叫端要準備的東西
+
+module 不建 IAM，也不碰資料庫裡的帳號，下面這些都由呼叫端負責：
+
+1. **資料庫帳號**：在資料庫裡建好帳號並授權（一般是 migration 用 master 帳號執行）。這是一般的密碼帳號，不需要 `GRANT rds_iam`，因為 IAM 只用在應用程式連 Proxy 那一段。
+2. **secret**：每個帳號一個 Secrets Manager secret，內容是 RDS Proxy 要的 JSON，至少要有 `username` 與 `password`，例如 `{"username":"app_api","password":"..."}`。密碼用 `aws_secretsmanager_random_password` 這類方式產生，不要寫進 tfvars 或 state 以外的地方。
+3. **Proxy role 的權限**：Proxy 的 role 要能對這些 secret 執行 `secretsmanager:GetSecretValue`。secret 用 CMK 加密時，還要對那把 key 開 `kms:Decrypt`，建議加上 `kms:ViaService = secretsmanager.<region>.amazonaws.com` 條件。缺了這個權限，Proxy 用那個帳號連資料庫時會失敗，apply 時不會報錯。
+4. **應用程式 role 的權限**：`rds-db:connect`，resource 是 `arn:aws:rds-db:<region>:<account>:dbuser:<proxy_resource_id>/<username>`。`<proxy_resource_id>` 用 `proxy_resource_id` 輸出（`prx-` 開頭），不是 Proxy 名稱，也不是 DB 的 `resource_id`。
+5. **應用程式連線**：用 IAM 憑證對 `app_endpoint`（或 `app_reader_endpoint`）簽 token，當成密碼送出，`sslmode=require`。token 每次開新連線時重簽，不要放進連線字串長期保存。
+
+需要 DDL 權限的 migration 繼續用 master 帳號，可以直接連資料庫，也可以經過 Proxy 用 master 的 secret。
+
+### 驗證範圍
+
+`terraform test` 驗了 auth 的數量與內容、每個 auth 的 `iam_auth`、validation 與 precondition；另外在 Floci 上用 example2 確認了沒給 `auth_secret_arns` 時換版沒有變更。下面這些都還沒有在 AWS 上驗證：應用程式用 IAM token 經 Proxy 連到資料庫的整條路徑、`proxy_resource_id` 的格式、上面列的權限是否剛好足夠。
 
 ## `alarm_config` 欄位
 

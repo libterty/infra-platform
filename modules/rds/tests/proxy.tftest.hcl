@@ -65,6 +65,7 @@ override_resource {
   override_during = plan
   values = {
     endpoint = "app-db.proxy-abc123.ap-northeast-1.rds.amazonaws.com"
+    arn      = "arn:aws:rds:ap-northeast-1:111111111111:db-proxy:prx-0123456789abcdef0"
   }
 }
 
@@ -343,6 +344,122 @@ run "proxy_role_passed_through" {
     condition     = aws_db_proxy.this[0].vpc_security_group_ids == toset(["sg-0aaaaaaaaaaaaaaaa", "sg-0bbbbbbbbbbbbbbbb"])
     error_message = "Proxy SGs come from proxy.security_group_ids"
   }
+}
+
+run "proxy_app_auth_default_is_master_only" {
+  command = plan
+
+  variables {
+    proxy = {
+      security_group_ids = ["sg-0aaaaaaaaaaaaaaaa"]
+      role_arn           = "arn:aws:iam::111111111111:role/app-db-proxy"
+    }
+  }
+
+  assert {
+    condition     = length(aws_db_proxy.this[0].auth) == 1 && one(aws_db_proxy.this[0].auth).secret_arn == "arn:aws:secretsmanager:ap-northeast-1:111111111111:secret:rds!db-x"
+    error_message = "without auth_secret_arns the Proxy has only the master auth"
+  }
+
+  assert {
+    condition     = output.proxy_resource_id == "prx-0123456789abcdef0"
+    error_message = "proxy_resource_id is the last segment of the Proxy ARN"
+  }
+}
+
+run "proxy_app_auth_two_secrets" {
+  command = plan
+
+  variables {
+    proxy = {
+      security_group_ids = ["sg-0aaaaaaaaaaaaaaaa"]
+      role_arn           = "arn:aws:iam::111111111111:role/app-db-proxy"
+      auth_secret_arns = [
+        "arn:aws:secretsmanager:ap-northeast-1:111111111111:secret:app-db/api-AbCdEf",
+        "arn:aws:secretsmanager:ap-northeast-1:111111111111:secret:app-db/admin-GhIjKl",
+      ]
+    }
+  }
+
+  # auth is a set in the provider schema, so the order is not observable; AWS matches entries by username.
+  assert {
+    condition     = length(aws_db_proxy.this[0].auth) == 3
+    error_message = "two application secrets add two auth entries to the master one"
+  }
+
+  assert {
+    condition = toset([for a in aws_db_proxy.this[0].auth : a.secret_arn]) == toset([
+      "arn:aws:secretsmanager:ap-northeast-1:111111111111:secret:rds!db-x",
+      "arn:aws:secretsmanager:ap-northeast-1:111111111111:secret:app-db/api-AbCdEf",
+      "arn:aws:secretsmanager:ap-northeast-1:111111111111:secret:app-db/admin-GhIjKl",
+    ])
+    error_message = "the auth entries are the master secret plus each application secret"
+  }
+
+  assert {
+    condition     = alltrue([for a in aws_db_proxy.this[0].auth : a.auth_scheme == "SECRETS" && a.iam_auth == (a.secret_arn == "arn:aws:secretsmanager:ap-northeast-1:111111111111:secret:rds!db-x" ? "DISABLED" : "REQUIRED")])
+    error_message = "the master auth keeps IAM auth disabled; application auths require IAM auth"
+  }
+}
+
+run "proxy_app_auth_rejects_non_secret_arn" {
+  command = plan
+
+  variables {
+    proxy = {
+      security_group_ids = ["sg-0aaaaaaaaaaaaaaaa"]
+      role_arn           = "arn:aws:iam::111111111111:role/app-db-proxy"
+      auth_secret_arns   = ["arn:aws:ssm:ap-northeast-1:111111111111:parameter/app-db/api"]
+    }
+  }
+
+  expect_failures = [var.proxy]
+}
+
+run "proxy_app_auth_rejects_duplicates" {
+  command = plan
+
+  variables {
+    proxy = {
+      security_group_ids = ["sg-0aaaaaaaaaaaaaaaa"]
+      role_arn           = "arn:aws:iam::111111111111:role/app-db-proxy"
+      auth_secret_arns = [
+        "arn:aws:secretsmanager:ap-northeast-1:111111111111:secret:app-db/api-AbCdEf",
+        "arn:aws:secretsmanager:ap-northeast-1:111111111111:secret:app-db/api-AbCdEf",
+      ]
+    }
+  }
+
+  expect_failures = [var.proxy]
+}
+
+run "proxy_app_auth_rejects_master_secret" {
+  command = plan
+
+  variables {
+    proxy = {
+      security_group_ids = ["sg-0aaaaaaaaaaaaaaaa"]
+      role_arn           = "arn:aws:iam::111111111111:role/app-db-proxy"
+      auth_secret_arns   = ["arn:aws:secretsmanager:ap-northeast-1:111111111111:secret:rds!db-x"]
+    }
+  }
+
+  expect_failures = [aws_db_proxy.this]
+}
+
+run "proxy_app_auth_requires_tls" {
+  command = plan
+
+  variables {
+    proxy = {
+      security_group_ids = ["sg-0aaaaaaaaaaaaaaaa"]
+      role_arn           = "arn:aws:iam::111111111111:role/app-db-proxy"
+      require_tls        = false
+      auth_secret_arns   = ["arn:aws:secretsmanager:ap-northeast-1:111111111111:secret:app-db/api-AbCdEf"]
+    }
+  }
+
+  expect_failures = [var.proxy]
 }
 
 run "proxy_overrides" {

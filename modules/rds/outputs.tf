@@ -31,6 +31,11 @@ output "proxy_endpoint" {
   value       = local.proxy_endpoint
 }
 
+output "proxy_resource_id" {
+  description = "RDS Proxy 的 resource ID（`prx-` 開頭），呼叫端寫 `rds-db:connect` 的 resource ARN 時要用；沒開 Proxy 時為 `null`。"
+  value       = one([for p in aws_db_proxy.this : element(split(":", p.arn), 6)])
+}
+
 output "app_endpoint" {
   description = "應用程式寫入要連的 host：有 Proxy 時是 Proxy，否則是 writer。"
   value       = var.proxy == null ? local.writer_endpoint : local.proxy_endpoint
