@@ -1,6 +1,6 @@
 # cloudfront-distribution
 
-建一個 CloudFront distribution，加上每個 S3 origin 用的 origin access control（OAC）。給 SPA 前端（S3）與放在 CloudFront 後面的 API（ALB、API Gateway）用。
+建一個 CloudFront distribution，加上每個 S3 origin 用的 origin access control（OAC），以及每個 VPC origin。給 SPA 前端（S3）與放在 CloudFront 後面的 API（ALB、API Gateway）用；ALB 可以是 internal，經 VPC origin 連進去。
 
 這個 module **不建** bucket policy、WAF、憑證與 DNS record：bucket policy 由 `s3-bucket` 的 `cloudfront_distribution_arns` 負責，WAF 用 `waf-web-acl`（`scope = "CLOUDFRONT"`），憑證用 `acm-certificate`（`region = "us-east-1"`），alias record 用 `route53-record`，把這裡的 `domain_name` 與 `hosted_zone_id` 傳過去。
 
@@ -47,7 +47,41 @@ module "web" {
 - `http_version = "http2and3"`、`is_ipv6_enabled = true`。
 - `s3` origin：每個建一個 OAC（`sigv4`、`always`），名稱 `<name>-<origin key>`。
 - `custom` origin：`https-only`、`origin_ssl_protocols = ["TLSv1.2"]`，不能改成 HTTP。
+- `vpc` origin：每個建一個 VPC origin，名稱 `<name>-<origin key>`，同樣固定 `https-only` 與 TLSv1.2。
 - `allowed_methods` 只有三種組合：`read`（GET、HEAD）、`read_options`（再加 OPTIONS）、`all`（7 種）。三種都只快取 GET、HEAD。
+
+## VPC origin（`type = "vpc"`）
+
+ALB 放在 private subnet、設成 internal，網際網路完全連不到；CloudFront 經 VPC origin 連進去。使用者不用開 VPN，WAF 照樣掛在 distribution 上。
+
+```hcl
+origins = {
+  api = {
+    type        = "vpc"
+    domain_name = "api.dev.example.com" # ALB 憑證涵蓋的名稱，不需要 DNS record
+    vpc         = { arn = module.internal_alb.arn }
+  }
+}
+```
+
+CloudFront 用 `vpc.arn` 找到 ALB，在 ALB 的 subnet 裡建它自己管理的 ENI，再從那裡連進去，不經過網際網路。`domain_name` 只用在 TLS 的 SNI 與憑證比對，所以 ALB 的 HTTPS listener 要掛一張涵蓋這個名稱的 ACM 憑證（跟 ALB 同一個 region，不是 us-east-1）。
+
+module 不碰網路設定，呼叫端要準備：
+
+- **VPC 要有 internet gateway。** AWS 只用它判斷這個 VPC 可以接收來自網際網路的流量，CloudFront 不經過它，route table 也不用改。
+- **ALB 的 security group 要允許 CloudFront。** 可以用 managed prefix list `com.amazonaws.global.cloudfront.origin-facing`（IPv4），或允許 CloudFront 建在 VPC 裡的 `CloudFront-VPCOrigins-Service-SG`。後者要等 VPC origin 建好才會出現。
+- **ALB 的 subnet 要有空的 IP**，給 CloudFront 的 ENI 用。
+- ALB 必須已經是 Active 狀態，才能被當成 VPC origin。
+
+**WebSocket**：要經 VPC origin 走 WebSocket，behavior 要用 `allowed_methods = "all"`、`Managed-CachingDisabled`，以及會轉送 `Upgrade` 等 header 的 origin request policy（例如 `Managed-AllViewer`）。CloudFront 對 origin 的閒置連線最多保留 60 秒，ALB 的 idle timeout 建議設成一樣，client 要定期送 keep-alive frame。轉送 viewer 的 Host 時，ALB 的憑證要涵蓋 viewer 用的網域（見〈注意〉）。
+
+**不支援**：gRPC、Lambda@Edge 的 origin request／response trigger、TLS listener 的 NLB。
+
+**建立時間**：VPC origin 建立與刪除都要等 AWS 部署完成，比一般 origin 慢。
+
+origin verify header 也可以加在 `vpc` origin 上。ALB 已經連不到網際網路，這個 header 只是多一層檢查，不是必要的。
+
+這些是照 AWS 文件寫的，module 只有 `terraform test`（mock provider）的驗證，還沒有在 AWS 上建過 VPC origin。
 
 ## 注意
 
@@ -64,7 +98,6 @@ module "web" {
 
 - Lambda@Edge、`spa_fallback` 以外的 CloudFront Functions、origin group（failover）。
 - signed URL（key group）、field-level encryption、continuous deployment。
-- VPC origin（v9 的 ALB 維持 public 加 origin verify header）。
 - 自訂 cache policy、自訂 TTL、舊式 `forwarded_values`。
 - logging：用 `log-delivery`，source 是這裡的 `arn`，`region = "us-east-1"`。
 
@@ -79,8 +112,8 @@ module "web" {
 | `certificate_arn` | `string` | `null` | 否 | viewer 憑證，必須是 us-east-1 的 ACM 憑證 ARN（CloudFront 只讀 us-east-1 的憑證）。`null` 時用 CloudFront 預設憑證，此時 `aliases` 必須是空的。 |
 | `web_acl_arn` | `string` | `null` | 否 | 掛在 distribution 上的 WAF web ACL，必須是 CLOUDFRONT scope 的 ARN（`arn:aws:wafv2:us-east-1:<帳號>:global/webacl/...`）。`null` 時不掛。 |
 | `price_class` | `string` | `"PriceClass_200"` | 否 | edge location 範圍：`PriceClass_100`、`PriceClass_200`（預設，含亞洲）或 `PriceClass_All`。 |
-| `origins` | `map(object)` | 無 | 是 | key 是 origin ID（behavior 用它指定 origin），至少一個。欄位：`type`（`s3` 時 module 建一個 OAC；`custom` 時固定 `https-only` 與 TLSv1.2）、`domain_name`（`s3` 要給 bucket 的 regional domain name，不能是 website endpoint；`custom` 只給主機名稱，不含 `https://` 與路徑）、`origin_path`（以 `/` 開頭、不以 `/` 結尾）、`custom`（只有 `custom` 能給：`https_port` 預設 443、`read_timeout` 預設 30 秒（1–180）、`keepalive_timeout` 預設 5 秒（1–180））。 |
-| `origin_verify` | `object` | `null` | 否 | 在一個 `custom` origin 的回源請求加上 origin verify header，`null` 時不加。欄位：`origin`（`origins` 裡 `type = "custom"` 的 key）、`header_name`（例如 `X-Origin-Verify`）。值由 `origin_verify_header_value` 給，兩者要一起給或一起不給。 |
+| `origins` | `map(object)` | 無 | 是 | key 是 origin ID（behavior 用它指定 origin），至少一個。欄位：`type`（`s3` 時 module 建一個 OAC；`custom` 時固定 `https-only` 與 TLSv1.2；`vpc` 時 module 建一個 VPC origin，同樣固定 `https-only` 與 TLSv1.2）、`domain_name`（`s3` 要給 bucket 的 regional domain name，不能是 website endpoint；`custom` 與 `vpc` 只給主機名稱，不含 `https://` 與路徑；`vpc` 的主機名稱只用在 TLS 的 SNI 與憑證比對，要被 origin 的憑證涵蓋，不需要 DNS record）、`origin_path`（以 `/` 開頭、不以 `/` 結尾）、`custom`（只有 `custom` 能給：`https_port` 預設 443、`read_timeout` 預設 30 秒（1–180）、`keepalive_timeout` 預設 5 秒（1–180））、`vpc`（`vpc` 必填，其他型態不能給：`arn` 是 internal ALB、NLB 或 EC2 instance 的 ARN；`https_port`、`read_timeout`、`keepalive_timeout` 的預設值與範圍同 `custom`）。 |
+| `origin_verify` | `object` | `null` | 否 | 在一個 `custom` 或 `vpc` origin 的回源請求加上 origin verify header，`null` 時不加。欄位：`origin`（`origins` 裡 `type` 是 `custom` 或 `vpc` 的 key）、`header_name`（例如 `X-Origin-Verify`）。值由 `origin_verify_header_value` 給，兩者要一起給或一起不給。 |
 | `origin_verify_header_value` | `string` | `null` | 否 | origin verify header 的值（sensitive）。從 `TF_VAR_origin_verify_header_value` 環境變數傳入，不要寫進 tfvars；plan 會遮住，state 仍是明文。 |
 | `default_behavior` | `object` | 無 | 是 | 預設 behavior。欄位：`origin`（`origins` 的 key）、`allowed_methods`（`read` 是 GET、HEAD，`read_options` 再加 OPTIONS，`all` 是全部 7 種；一律只快取 GET、HEAD）、`cache_policy`（預設 `Managed-CachingOptimized`）、`origin_request_policy`（預設 `null`）、`response_headers_policy`（預設 `Managed-SecurityHeadersPolicy`）。三個 policy 都收 managed policy 名稱，module 查出 ID。 |
 | `ordered_behaviors` | `list(object)` | `[]` | 否 | 依比對順序排列的其他 behavior，`path_pattern` 不可重複（例如 `/api/*`）。其他欄位與預設值同 `default_behavior`。 |
@@ -98,6 +131,7 @@ module "web" {
 | `domain_name` | distribution 的網域（`*.cloudfront.net`），alias record 指向它。 |
 | `hosted_zone_id` | CloudFront 的 hosted zone ID，給 Route 53 alias record 用。 |
 | `oac_ids` | `s3` origin 的 key 對應 OAC ID。 |
+| `vpc_origin_ids` | `vpc` origin 的 key 對應 VPC origin ID。 |
 <!-- END_TF_DOCS -->
 
 ## 測試

@@ -13,7 +13,8 @@ locals {
 
   custom_defaults = { https_port = 443, read_timeout = 30, keepalive_timeout = 5 }
 
-  s3_origins = { for k, o in var.origins : k => o if o.type == "s3" }
+  s3_origins  = { for k, o in var.origins : k => o if o.type == "s3" }
+  vpc_origins = { for k, o in var.origins : k => o if o.type == "vpc" }
 }
 
 data "aws_cloudfront_cache_policy" "this" {
@@ -39,6 +40,27 @@ resource "aws_cloudfront_origin_access_control" "this" {
   origin_access_control_origin_type = "s3"
   signing_behavior                  = "always"
   signing_protocol                  = "sigv4"
+}
+
+# CloudFront reaches the internal origin through ENIs it manages in the origin's subnets, so the origin needs no public
+# address. HTTPS only, like custom origins.
+resource "aws_cloudfront_vpc_origin" "this" {
+  for_each = local.vpc_origins
+
+  vpc_origin_endpoint_config {
+    name                   = "${var.name}-${each.key}"
+    arn                    = each.value.vpc.arn
+    http_port              = 80
+    https_port             = each.value.vpc.https_port
+    origin_protocol_policy = "https-only"
+
+    origin_ssl_protocols {
+      items    = ["TLSv1.2"]
+      quantity = 1
+    }
+  }
+
+  tags = merge(var.tags, { Name = "${var.name}-${each.key}" })
 }
 
 resource "aws_cloudfront_function" "spa_fallback" {
@@ -78,6 +100,15 @@ resource "aws_cloudfront_distribution" "this" {
           origin_ssl_protocols     = ["TLSv1.2"]
           origin_read_timeout      = custom_origin_config.value.read_timeout
           origin_keepalive_timeout = custom_origin_config.value.keepalive_timeout
+        }
+      }
+
+      dynamic "vpc_origin_config" {
+        for_each = origin.value.type == "vpc" ? [origin.value.vpc] : []
+        content {
+          vpc_origin_id            = aws_cloudfront_vpc_origin.this[origin.key].id
+          origin_read_timeout      = vpc_origin_config.value.read_timeout
+          origin_keepalive_timeout = vpc_origin_config.value.keepalive_timeout
         }
       }
 
