@@ -270,12 +270,29 @@ variable "proxy" {
     max_connections_percent      = optional(number, 50)
     max_idle_connections_percent = optional(number, 25)
     debug_logging                = optional(bool, false)
+    auth_secret_arns             = optional(list(string), [])
   })
   default = null
 
   validation {
     condition     = var.proxy == null ? true : (var.proxy.role_arn != null && can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/", var.proxy.role_arn)))
     error_message = "proxy.role_arn is required and must be an IAM role ARN (created in the iam-base stack)."
+  }
+
+  validation {
+    condition     = var.proxy == null ? true : alltrue([for a in var.proxy.auth_secret_arns : can(regex("^arn:aws[a-z-]*:secretsmanager:", a))])
+    error_message = "proxy.auth_secret_arns must all be Secrets Manager secret ARNs."
+  }
+
+  validation {
+    condition     = var.proxy == null ? true : length(distinct(var.proxy.auth_secret_arns)) == length(var.proxy.auth_secret_arns)
+    error_message = "proxy.auth_secret_arns must not contain duplicates."
+  }
+
+  # Clients of these accounts authenticate to the Proxy with IAM tokens, and RDS Proxy accepts IAM auth only over TLS.
+  validation {
+    condition     = var.proxy == null ? true : (length(var.proxy.auth_secret_arns) == 0 || var.proxy.require_tls)
+    error_message = "proxy.require_tls must be true when proxy.auth_secret_arns is set: IAM authentication to the Proxy needs TLS."
   }
 }
 
