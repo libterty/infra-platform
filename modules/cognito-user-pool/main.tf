@@ -49,8 +49,22 @@ resource "aws_cognito_user_pool" "this" {
 }
 
 resource "aws_cognito_user_pool_domain" "this" {
+  count = var.domain_prefix != null ? 1 : 0
+
   domain       = var.domain_prefix
   user_pool_id = aws_cognito_user_pool.this.id
+}
+
+moved {
+  from = aws_cognito_user_pool_domain.this
+  to   = aws_cognito_user_pool_domain.this[0]
+}
+
+resource "aws_wafv2_web_acl_association" "this" {
+  count = var.web_acl_arn != null ? 1 : 0
+
+  resource_arn = aws_cognito_user_pool.this.arn
+  web_acl_arn  = var.web_acl_arn
 }
 
 resource "aws_cognito_resource_server" "this" {
@@ -75,17 +89,20 @@ resource "aws_cognito_user_pool_client" "this" {
   name         = each.key
   user_pool_id = aws_cognito_user_pool.this.id
 
-  # Public clients only (browser or mobile apps with PKCE); a secret would end up in state.
-  generate_secret = false
+  # Public clients (browser or mobile apps) use the code flow with PKCE and have no secret. Confidential clients are
+  # for a backend that calls the Cognito API itself; their secret ends up in state.
+  generate_secret = each.value.type == "confidential"
 
-  allowed_oauth_flows_user_pool_client = true
-  allowed_oauth_flows                  = ["code"]
-  allowed_oauth_scopes                 = each.value.scopes
+  allowed_oauth_flows_user_pool_client = each.value.type == "public"
+  allowed_oauth_flows                  = each.value.type == "public" ? ["code"] : []
+  allowed_oauth_scopes                 = each.value.type == "public" ? each.value.scopes : []
   supported_identity_providers         = ["COGNITO"]
-  callback_urls                        = each.value.callback_urls
-  logout_urls                          = each.value.logout_urls
+  callback_urls                        = each.value.type == "public" ? each.value.callback_urls : []
+  logout_urls                          = each.value.type == "public" ? each.value.logout_urls : []
 
-  explicit_auth_flows           = ["ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
+  explicit_auth_flows = each.value.type == "public" ? ["ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"] : concat(
+    [for f in each.value.auth_flows : "ALLOW_${f}"], ["ALLOW_REFRESH_TOKEN_AUTH"]
+  )
   prevent_user_existence_errors = "ENABLED"
   enable_token_revocation       = true
 

@@ -18,7 +18,13 @@ output "client_ids" {
   value       = { for k, c in aws_cognito_user_pool_client.this : k => c.id }
 }
 
+output "client_secrets" {
+  description = "`confidential` client 的名稱對應 client secret（sensitive）；沒有 `confidential` client 時是空的 map。"
+  value       = { for k, c in aws_cognito_user_pool_client.this : k => c.client_secret if var.clients[k].type == "confidential" }
+  sensitive   = true
+}
+
 output "hosted_ui_url" {
-  description = "hosted UI 的網址（`https://<domain_prefix>.auth.<region>.amazoncognito.com`）。"
-  value       = "https://${aws_cognito_user_pool_domain.this.domain}.auth.${data.aws_region.current.region}.amazoncognito.com"
+  description = "hosted UI 的網址（`https://<domain_prefix>.auth.<region>.amazoncognito.com`）；沒設 `domain_prefix` 時為 `null`。"
+  value       = one([for d in aws_cognito_user_pool_domain.this : "https://${d.domain}.auth.${data.aws_region.current.region}.amazoncognito.com"])
 }

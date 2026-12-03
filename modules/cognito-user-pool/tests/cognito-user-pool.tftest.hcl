@@ -177,7 +177,7 @@ run "resource_server_and_domain" {
   }
 
   assert {
-    condition     = aws_cognito_user_pool_domain.this.domain == "alpha-dev-login"
+    condition     = aws_cognito_user_pool_domain.this[0].domain == "alpha-dev-login"
     error_message = "The prefix domain must use domain_prefix"
   }
 }
