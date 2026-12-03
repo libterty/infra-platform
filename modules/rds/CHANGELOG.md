@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/libterty/infra-platform/compare/rds-v0.2.1...rds-v0.3.0) (2026-12-03)
+
+
+### Features
+
+* **rds:** let applications reach the Proxy with their own accounts ([#317](https://github.com/libterty/infra-platform/issues/317)) ([7687f26](https://github.com/libterty/infra-platform/commit/7687f263c3222e353cf283b5a331a02746913467))
+
 ## [0.2.1](https://github.com/libterty/infra-platform/compare/rds-v0.2.0...rds-v0.2.1) (2026-10-23)
 
 
