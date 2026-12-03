@@ -83,15 +83,27 @@ variable "deletion_protection" {
 
 variable "domain_prefix" {
   type        = string
-  description = "hosted UI 的 prefix domain，網址是 `https://<domain_prefix>.auth.<region>.amazoncognito.com`。1–63 字元，限小寫英數字與 `-`，頭尾不能是 `-`，不能含 `aws`、`amazon`、`cognito`。在同一個 region 內必須唯一。"
+  default     = null
+  description = "hosted UI 的 prefix domain，網址是 `https://<domain_prefix>.auth.<region>.amazoncognito.com`。1–63 字元，限小寫英數字與 `-`，頭尾不能是 `-`，不能含 `aws`、`amazon`、`cognito`。在同一個 region 內必須唯一。`null` 時不建網域，也就沒有 hosted UI；設了網域的 user pool 不能經 PrivateLink 存取，要走 PrivateLink 就不要設。`public` client 需要網域。"
 
   validation {
-    condition     = can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", var.domain_prefix))
+    condition     = var.domain_prefix == null ? true : can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", var.domain_prefix))
     error_message = "domain_prefix must be 1-63 chars of lower-case letters, digits or '-', not starting or ending with '-'."
   }
   validation {
-    condition     = !can(regex("aws|amazon|cognito", var.domain_prefix))
+    condition     = var.domain_prefix == null ? true : !can(regex("aws|amazon|cognito", var.domain_prefix))
     error_message = "domain_prefix must not contain the reserved words aws, amazon or cognito."
+  }
+}
+
+variable "web_acl_arn" {
+  type        = string
+  default     = null
+  description = "直接關聯到 user pool 的 WAF web ACL，必須是同一個 region、REGIONAL scope 的 ARN（`arn:aws:wafv2:<region>:<帳號>:regional/webacl/...`）。`null` 時不關聯。"
+
+  validation {
+    condition     = var.web_acl_arn == null ? true : can(regex("^arn:aws[a-z-]*:wafv2:[a-z0-9-]+:[0-9]{12}:regional/webacl/[A-Za-z0-9_-]+/[A-Za-z0-9-]+$", var.web_acl_arn))
+    error_message = "web_acl_arn must be a REGIONAL web ACL ARN (arn:aws:wafv2:<region>:<account>:regional/webacl/<name>/<id>)."
   }
 }
 
@@ -124,15 +136,17 @@ variable "resource_servers" {
 
 variable "clients" {
   type = map(object({
-    callback_urls        = list(string)
+    type                 = optional(string, "public")
+    callback_urls        = optional(list(string), [])
     logout_urls          = optional(list(string), [])
-    scopes               = list(string)
+    scopes               = optional(list(string), [])
+    auth_flows           = optional(list(string), [])
     access_token_minutes = optional(number, 60)
     id_token_minutes     = optional(number, 60)
     refresh_token_days   = optional(number, 30)
   }))
   nullable    = false
-  description = "client 名稱（1–128 字元，限英數字、`_`、`-`）對應 public app client（沒有 client secret，只用 authorization code flow 加 PKCE）。欄位：`callback_urls`（至少一個）、`logout_urls`，都必須是 `https://`，只有 `http://localhost` 例外；`scopes` 是 `openid`、`email`、`profile` 或 `<resource server>/<scope>`；`access_token_minutes`、`id_token_minutes` 5–1440（預設 60）；`refresh_token_days` 1–3650（預設 30）。"
+  description = "client 名稱（1–128 字元，限英數字、`_`、`-`）對應 app client。`type`（預設 `public`）：`public` 沒有 client secret，只用 authorization code flow 加 PKCE，需要 `domain_prefix`；`confidential` 有 client secret，不用 OAuth，給在伺服器端直接呼叫 Cognito API 的後端用。`public` 的欄位：`callback_urls`（至少一個）、`logout_urls`，都必須是 `https://`，只有 `http://localhost` 例外；`scopes`（至少一個）是 `openid`、`email`、`profile` 或 `<resource server>/<scope>`。`confidential` 的欄位：`auth_flows`（至少一個）是 `USER_SRP_AUTH`、`USER_PASSWORD_AUTH`、`ADMIN_USER_PASSWORD_AUTH` 的組合，module 另外加上 refresh token；`callback_urls`、`logout_urls`、`scopes` 不能給。兩種都有：`access_token_minutes`、`id_token_minutes` 5–1440（預設 60）；`refresh_token_days` 1–3650（預設 30）。"
 
   validation {
     condition     = alltrue([for k in keys(var.clients) : can(regex("^[A-Za-z0-9_-]{1,128}$", k))])
@@ -145,18 +159,30 @@ variable "clients" {
     error_message = "callback_urls and logout_urls must be https:// URLs without a fragment; only http://localhost may use http."
   }
   validation {
-    condition     = alltrue([for c in values(var.clients) : length(c.callback_urls) > 0])
-    error_message = "Each client needs at least one callback_url for the authorization code flow."
+    condition     = alltrue([for c in values(var.clients) : contains(["public", "confidential"], c.type)])
+    error_message = "Client type must be public or confidential."
+  }
+  validation {
+    condition     = alltrue([for c in values(var.clients) : c.type != "public" || (length(c.callback_urls) > 0 && length(c.scopes) > 0 && length(c.auth_flows) == 0)])
+    error_message = "A public client needs at least one callback_url and one scope for the authorization code flow, and takes no auth_flows."
+  }
+  validation {
+    condition     = alltrue([for c in values(var.clients) : c.type != "public" || var.domain_prefix != null])
+    error_message = "Public clients sign in through the hosted UI, so they need domain_prefix."
+  }
+  validation {
+    condition = alltrue([for c in values(var.clients) : c.type != "confidential" || (
+      length(c.callback_urls) == 0 && length(c.logout_urls) == 0 && length(c.scopes) == 0 &&
+      length(c.auth_flows) > 0 && length(distinct(c.auth_flows)) == length(c.auth_flows) &&
+      alltrue([for f in c.auth_flows : contains(["USER_SRP_AUTH", "USER_PASSWORD_AUTH", "ADMIN_USER_PASSWORD_AUTH"], f)])
+    )])
+    error_message = "A confidential client needs distinct auth_flows from USER_SRP_AUTH, USER_PASSWORD_AUTH and ADMIN_USER_PASSWORD_AUTH, and takes no callback_urls, logout_urls or scopes."
   }
   validation {
     condition = alltrue(flatten([for c in values(var.clients) : [
       for s in c.scopes : contains(concat(["openid", "email", "profile"], flatten([for id, r in var.resource_servers : [for n in keys(r.scopes) : "${id}/${n}"]])), s)
     ]]))
     error_message = "Client scopes must be openid, email, profile or <resource server identifier>/<scope> of a scope in resource_servers."
-  }
-  validation {
-    condition     = alltrue([for c in values(var.clients) : length(c.scopes) > 0])
-    error_message = "Each client needs at least one scope."
   }
   validation {
     condition     = alltrue([for c in values(var.clients) : c.access_token_minutes >= 5 && c.access_token_minutes <= 1440 && c.access_token_minutes == floor(c.access_token_minutes)])
