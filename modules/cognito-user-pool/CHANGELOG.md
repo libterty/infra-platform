@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/libterty/infra-platform/compare/cognito-user-pool-v0.1.0...cognito-user-pool-v0.2.0) (2026-12-03)
+
+
+### Features
+
+* **cognito-user-pool:** support a backend that signs users in over PrivateLink ([#319](https://github.com/libterty/infra-platform/issues/319)) ([ba3cced](https://github.com/libterty/infra-platform/commit/ba3cced9ea76307354be84f1986b124b5f3e8d36))
+
 ## 0.1.0 (2026-10-28)
 
 
