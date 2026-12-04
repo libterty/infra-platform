@@ -198,6 +198,29 @@ variable "clients" {
   }
 }
 
+variable "groups" {
+  type = map(object({
+    description = optional(string)
+    precedence  = optional(number)
+  }))
+  default     = {}
+  nullable    = false
+  description = "使用者群組，key 是群組名稱（1–128 字元，可用 Unicode 的字母、組合符號、符號、數字與標點，不能有空白），預設 `{}`。欄位：`description`（最多 2048 字元）、`precedence`（0–2147483647 的整數，數字越小優先權越高；使用者同時在多個群組時，AWS 依這個值決定用哪個群組的 IAM role，這個 module 不設 role）。使用者所屬的群組會出現在 ID token 與 access token 的 `cognito:groups` claim。"
+
+  validation {
+    condition     = alltrue([for k in keys(var.groups) : can(regex("^[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}]{1,128}$", k))])
+    error_message = "groups keys (group names) must be 1-128 chars of Unicode letters, marks, symbols, numbers or punctuation, without spaces."
+  }
+  validation {
+    condition     = alltrue([for g in values(var.groups) : g.description == null ? true : length(g.description) <= 2048])
+    error_message = "groups description must be at most 2048 chars."
+  }
+  validation {
+    condition     = alltrue([for g in values(var.groups) : g.precedence == null ? true : (g.precedence >= 0 && g.precedence <= 2147483647 && g.precedence == floor(g.precedence))])
+    error_message = "groups precedence must be a whole number between 0 and 2147483647."
+  }
+}
+
 variable "tags" {
   type        = map(string)
   default     = {}
