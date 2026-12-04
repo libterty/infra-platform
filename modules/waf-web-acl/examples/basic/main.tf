@@ -29,6 +29,11 @@ module "waf" {
     allowlist_cidrs = ["10.10.0.0/16"]
   }
 
+  # Sign-in paths get their own, lower limit per source IP; the allowlist above is exempt here too.
+  path_rate_limits = [
+    { name = "auth", path_prefixes = ["/v1/auth/"], limit = 100 },
+  ]
+
   managed_rule_groups = [
     {
       name            = "AWSManagedRulesCommonRuleSet"

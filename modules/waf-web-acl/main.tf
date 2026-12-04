@@ -1,12 +1,18 @@
 locals {
   # Fixed slots, so adding or removing an optional rule never renumbers the others.
-  # Slot 20 is intentionally unused: the allowlist is a scope-down of the rate rule, not an allow rule.
-  priority_kill_switch = 10
-  priority_rate_limit  = 30
-  priority_managed     = 100
-  priority_body_size   = 1000
+  # The allowlist has no slot: it is a scope-down of the rate rules, not an allow rule.
+  # Path rate rules take 20-29 in list order, ahead of the global rate rule (variables.tf caps the list at 10).
+  priority_kill_switch     = 10
+  priority_path_rate_limit = 20
+  priority_rate_limit      = 30
+  priority_managed         = 100
+  priority_body_size       = 1000
 
   has_allowlist = var.rate_limit != null && length(var.rate_limit.allowlist_cidrs) > 0
+
+  path_rate_limits = {
+    for i, p in var.path_rate_limits : "path-rate-limit-${p.name}" => merge(p, { priority = local.priority_path_rate_limit + i })
+  }
 
   managed_groups = {
     for i, g in var.managed_rule_groups : "${g.vendor}-${g.name}" => merge(g, { priority = local.priority_managed + i })
@@ -101,6 +107,138 @@ resource "aws_wafv2_web_acl" "this" {
       visibility_config {
         cloudwatch_metrics_enabled = true
         metric_name                = "kill-switch"
+        sampled_requests_enabled   = true
+      }
+    }
+  }
+
+  # Counts only the requests whose path starts with one of the prefixes, per source IP; the allowlist is exempt
+  # here too. WAF needs at least two statements in an or_statement, so a single prefix is matched directly.
+  dynamic "rule" {
+    for_each = local.path_rate_limits
+    content {
+      name     = rule.key
+      priority = rule.value.priority
+
+      action {
+        block {}
+      }
+
+      statement {
+        rate_based_statement {
+          limit              = rule.value.limit
+          aggregate_key_type = "IP"
+
+          scope_down_statement {
+            # Path match only.
+            dynamic "byte_match_statement" {
+              for_each = !local.has_allowlist && length(rule.value.path_prefixes) == 1 ? rule.value.path_prefixes : []
+              content {
+                positional_constraint = "STARTS_WITH"
+                search_string         = byte_match_statement.value
+
+                field_to_match {
+                  uri_path {}
+                }
+
+                text_transformation {
+                  priority = 0
+                  type     = "NONE"
+                }
+              }
+            }
+
+            dynamic "or_statement" {
+              for_each = !local.has_allowlist && length(rule.value.path_prefixes) > 1 ? [1] : []
+              content {
+                dynamic "statement" {
+                  for_each = rule.value.path_prefixes
+                  content {
+                    byte_match_statement {
+                      positional_constraint = "STARTS_WITH"
+                      search_string         = statement.value
+
+                      field_to_match {
+                        uri_path {}
+                      }
+
+                      text_transformation {
+                        priority = 0
+                        type     = "NONE"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            # Path match and not in the allowlist.
+            dynamic "and_statement" {
+              for_each = local.has_allowlist ? [1] : []
+              content {
+                dynamic "statement" {
+                  for_each = length(rule.value.path_prefixes) == 1 ? rule.value.path_prefixes : []
+                  content {
+                    byte_match_statement {
+                      positional_constraint = "STARTS_WITH"
+                      search_string         = statement.value
+
+                      field_to_match {
+                        uri_path {}
+                      }
+
+                      text_transformation {
+                        priority = 0
+                        type     = "NONE"
+                      }
+                    }
+                  }
+                }
+
+                dynamic "statement" {
+                  for_each = length(rule.value.path_prefixes) > 1 ? [1] : []
+                  content {
+                    or_statement {
+                      dynamic "statement" {
+                        for_each = rule.value.path_prefixes
+                        content {
+                          byte_match_statement {
+                            positional_constraint = "STARTS_WITH"
+                            search_string         = statement.value
+
+                            field_to_match {
+                              uri_path {}
+                            }
+
+                            text_transformation {
+                              priority = 0
+                              type     = "NONE"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+
+                statement {
+                  not_statement {
+                    statement {
+                      ip_set_reference_statement {
+                        arn = aws_wafv2_ip_set.allowlist[0].arn
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      visibility_config {
+        cloudwatch_metrics_enabled = true
+        metric_name                = rule.key
         sampled_requests_enabled   = true
       }
     }
