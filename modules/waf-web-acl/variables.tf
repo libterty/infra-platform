@@ -56,6 +56,39 @@ variable "rate_limit" {
   }
 }
 
+variable "path_rate_limits" {
+  type = list(object({
+    name          = string
+    path_prefixes = list(string)
+    limit         = number
+  }))
+  default     = []
+  description = "只計算特定 path 的流量限制，依清單順序排在全域 `rate_limit` 前面，最多 10 條。欄位：`name`（規則名稱 `path-rate-limit-<name>` 的後綴，也是 metric 名稱，1–64 字元，限英數字、`_`、`-`，不可重複）、`path_prefixes`（1–10 個，比對 URI path 的開頭，以 `/` 開頭且後面至少一個字元，同一條內不可重複）、`limit`（每個來源 IP 每 5 分鐘、只算這些 path 的請求數上限，超過就擋，10–2000000000）。`rate_limit.allowlist_cidrs` 也免除這些規則；不設 `rate_limit` 也可以單獨使用。"
+  validation {
+    condition     = length(var.path_rate_limits) <= 10
+    error_message = "path_rate_limits can have at most 10 rules (priorities 20-29)."
+  }
+  validation {
+    condition = alltrue([
+      for p in var.path_rate_limits : can(regex("^[A-Za-z0-9_-]{1,64}$", p.name))
+    ]) && length(distinct([for p in var.path_rate_limits : p.name])) == length(var.path_rate_limits)
+    error_message = "Each path_rate_limits name must be unique and 1-64 chars of letters, digits, _ or -."
+  }
+  validation {
+    condition = alltrue([
+      for p in var.path_rate_limits :
+      length(p.path_prefixes) >= 1 && length(p.path_prefixes) <= 10 &&
+      length(distinct(p.path_prefixes)) == length(p.path_prefixes) &&
+      alltrue([for x in p.path_prefixes : can(regex("^/[A-Za-z0-9._~/-]+$", x))])
+    ])
+    error_message = "Each path_rate_limits entry needs 1-10 unique path_prefixes, each starting with / and having at least one more character (letters, digits, . _ ~ / -); / alone would match every path."
+  }
+  validation {
+    condition     = alltrue([for p in var.path_rate_limits : p.limit >= 10 && p.limit <= 2000000000])
+    error_message = "Each path_rate_limits limit must be between 10 and 2000000000."
+  }
+}
+
 variable "managed_rule_groups" {
   type = list(object({
     name            = string
