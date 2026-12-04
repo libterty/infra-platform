@@ -144,9 +144,10 @@ variable "clients" {
     access_token_minutes = optional(number, 60)
     id_token_minutes     = optional(number, 60)
     refresh_token_days   = optional(number, 30)
+    write_attributes     = optional(list(string))
   }))
   nullable    = false
-  description = "client 名稱（1–128 字元，限英數字、`_`、`-`）對應 app client。`type`（預設 `public`）：`public` 沒有 client secret，只用 authorization code flow 加 PKCE，需要 `domain_prefix`；`confidential` 有 client secret，不用 OAuth，給在伺服器端直接呼叫 Cognito API 的後端用。`public` 的欄位：`callback_urls`（至少一個）、`logout_urls`，都必須是 `https://`，只有 `http://localhost` 例外；`scopes`（至少一個）是 `openid`、`email`、`profile` 或 `<resource server>/<scope>`。`confidential` 的欄位：`auth_flows`（至少一個）是 `USER_SRP_AUTH`、`USER_PASSWORD_AUTH`、`ADMIN_USER_PASSWORD_AUTH` 的組合，module 另外加上 refresh token；`callback_urls`、`logout_urls`、`scopes` 不能給。兩種都有：`access_token_minutes`、`id_token_minutes` 5–1440（預設 60）；`refresh_token_days` 1–3650（預設 30）。"
+  description = "client 名稱（1–128 字元，限英數字、`_`、`-`）對應 app client。`type`（預設 `public`）：`public` 沒有 client secret，只用 authorization code flow 加 PKCE，需要 `domain_prefix`；`confidential` 有 client secret，不用 OAuth，給在伺服器端直接呼叫 Cognito API 的後端用。`public` 的欄位：`callback_urls`（至少一個）、`logout_urls`，都必須是 `https://`，只有 `http://localhost` 例外；`scopes`（至少一個）是 `openid`、`email`、`profile` 或 `<resource server>/<scope>`。`confidential` 的欄位：`auth_flows`（至少一個）是 `USER_SRP_AUTH`、`USER_PASSWORD_AUTH`、`ADMIN_USER_PASSWORD_AUTH` 的組合，module 另外加上 refresh token；`callback_urls`、`logout_urls`、`scopes` 不能給。兩種都有：`access_token_minutes`、`id_token_minutes` 5–1440（預設 60）；`refresh_token_days` 1–3650（預設 30）；`write_attributes` 是使用者能用自己的 access token（`UpdateUserAttributes`）改的屬性，不給時（`null`）照 Cognito 預設，所有可寫的屬性都能改，給了就只能改清單裡的，至少一個，值是 OIDC 標準屬性（例如 `name`、`email`、`email_verified`），不能用 `custom:`（module 沒有自訂屬性）。"
 
   validation {
     condition     = alltrue([for k in keys(var.clients) : can(regex("^[A-Za-z0-9_-]{1,128}$", k))])
@@ -183,6 +184,13 @@ variable "clients" {
       for s in c.scopes : contains(concat(["openid", "email", "profile"], flatten([for id, r in var.resource_servers : [for n in keys(r.scopes) : "${id}/${n}"]])), s)
     ]]))
     error_message = "Client scopes must be openid, email, profile or <resource server identifier>/<scope> of a scope in resource_servers."
+  }
+  validation {
+    condition = alltrue([for c in values(var.clients) : c.write_attributes == null ? true : (
+      length(c.write_attributes) > 0 && length(distinct(c.write_attributes)) == length(c.write_attributes) &&
+      alltrue([for a in c.write_attributes : contains(local.standard_attributes, a)])
+    )])
+    error_message = "write_attributes must be null or a non-empty list of distinct standard attributes (address, birthdate, email, email_verified, family_name, gender, given_name, locale, middle_name, name, nickname, phone_number, phone_number_verified, picture, preferred_username, profile, updated_at, website, zoneinfo)."
   }
   validation {
     condition     = alltrue([for c in values(var.clients) : c.access_token_minutes >= 5 && c.access_token_minutes <= 1440 && c.access_token_minutes == floor(c.access_token_minutes)])

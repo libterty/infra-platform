@@ -1,5 +1,14 @@
 data "aws_region" "current" {}
 
+locals {
+  # OIDC standard attributes a client may be allowed to write. `sub` is left out because nobody can write it.
+  standard_attributes = [
+    "address", "birthdate", "email", "email_verified", "family_name", "gender", "given_name", "locale", "middle_name",
+    "name", "nickname", "phone_number", "phone_number_verified", "picture", "preferred_username", "profile",
+    "updated_at", "website", "zoneinfo",
+  ]
+}
+
 resource "aws_cognito_user_pool" "this" {
   name                     = var.name
   user_pool_tier           = var.user_pool_tier
@@ -113,6 +122,10 @@ resource "aws_cognito_user_pool_client" "this" {
   explicit_auth_flows = each.value.type == "public" ? ["ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"] : concat(
     [for f in each.value.auth_flows : "ALLOW_${f}"], ["ALLOW_REFRESH_TOKEN_AUTH"]
   )
+  # null leaves the attribute unset, so Cognito keeps its default (every writable attribute) and existing clients see
+  # no diff. A list limits what users can change on themselves, e.g. leave out email when email identifies a user.
+  write_attributes = each.value.write_attributes
+
   prevent_user_existence_errors = "ENABLED"
   enable_token_revocation       = true
 

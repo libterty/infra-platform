@@ -97,6 +97,22 @@ module 只建群組，不把使用者加進群組；加人用 `AdminAddUserToGro
 
 群組名稱的限制照 Cognito API：1–128 字元，可以用 Unicode 的字母、組合符號、符號、數字與標點，不能有空白。`description` 最多 2048 字元，這個上限取自 CloudFormation 的文件。
 
+## 限制使用者能改的屬性（`write_attributes`）
+
+Cognito 預設讓使用者用自己的 access token 呼叫 `UpdateUserAttributes`，改所有可寫的屬性，包括 `email`。系統用 email 認人時（例如用 email 找人分享資料），使用者就能把自己的 email 改成別人的。client 的 `write_attributes` 列出使用者可以改的屬性，沒列的就改不了：
+
+```hcl
+clients = {
+  api = {
+    type             = "confidential"
+    auth_flows       = ["USER_PASSWORD_AUTH"]
+    write_attributes = ["name"]
+  }
+}
+```
+
+不給 `write_attributes` 時維持 Cognito 預設，既有的 client 換版後 plan 不會有差異。給了就至少要列一個；值只能是標準屬性，例如 `name`、`locale`、`email`、`email_verified`。module 沒有建自訂屬性，所以不能用 `custom:`。這個限制只管使用者自己改，管理者用 `AdminUpdateUserAttributes` 改不受影響。開放自行註冊（`admin_create_user_only = false`）時，使用者註冊時也只能填清單裡的屬性；用 email 登入又開放註冊的話，清單拿掉 `email` 前要先確認註冊流程還走得通。
+
 ## 注意
 
 - `COGNITO_DEFAULT` 每個帳號每天最多寄 50 封信（每天 UTC 09:00 重算），邀請信、驗證碼、忘記密碼都算在內。sit 做大量註冊測試會撞到；正式上線要換 SES，這個 module 目前不支援。
@@ -111,7 +127,7 @@ module 只建群組，不把使用者加進群組；加人用 `AdminAddUserToGro
 
 ## 刻意不做
 
-群組的 IAM role（`role_arn`）、identity pool、社群登入與 SAML／OIDC IdP、Lambda trigger、custom domain（用 prefix domain）、SES、managed login branding、SMS MFA 與 email MFA、advanced security（threat protection）。
+client 的 `read_attributes`（限制 token 與 `GetUser` 回傳哪些屬性；目前的需求只到防止使用者改屬性）、自訂屬性（`custom:`）、群組的 IAM role（`role_arn`）、identity pool、社群登入與 SAML／OIDC IdP、Lambda trigger、custom domain（用 prefix domain）、SES、managed login branding、SMS MFA 與 email MFA、advanced security（threat protection）。
 
 <!-- BEGIN_TF_DOCS -->
 ## 輸入
@@ -128,7 +144,7 @@ module 只建群組，不把使用者加進群組；加人用 `AdminAddUserToGro
 | `domain_prefix` | `string` | `null` | 否 | hosted UI 的 prefix domain，網址是 `https://<domain_prefix>.auth.<region>.amazoncognito.com`。1–63 字元，限小寫英數字與 `-`，頭尾不能是 `-`，不能含 `aws`、`amazon`、`cognito`。在同一個 region 內必須唯一。`null` 時不建網域，也就沒有 hosted UI；設了網域的 user pool 不能經 PrivateLink 存取，要走 PrivateLink 就不要設。`public` client 需要網域。 |
 | `web_acl_arn` | `string` | `null` | 否 | 直接關聯到 user pool 的 WAF web ACL，必須是同一個 region、REGIONAL scope 的 ARN（`arn:aws:wafv2:<region>:<帳號>:regional/webacl/...`）。`null` 時不關聯。 |
 | `resource_servers` | `map(object)` | `{}` | 否 | resource server 的 identifier（1–256 字元，限英數字與 `._:/-`）對應 `{ name, scopes }`。`scopes` 是 scope 名稱（1–256 字元，不含 `/`）對應說明。client 用 `<identifier>/<scope>` 要求這些 scope。 |
-| `clients` | `map(object)` | 無 | 是 | client 名稱（1–128 字元，限英數字、`_`、`-`）對應 app client。`type`（預設 `public`）：`public` 沒有 client secret，只用 authorization code flow 加 PKCE，需要 `domain_prefix`；`confidential` 有 client secret，不用 OAuth，給在伺服器端直接呼叫 Cognito API 的後端用。`public` 的欄位：`callback_urls`（至少一個）、`logout_urls`，都必須是 `https://`，只有 `http://localhost` 例外；`scopes`（至少一個）是 `openid`、`email`、`profile` 或 `<resource server>/<scope>`。`confidential` 的欄位：`auth_flows`（至少一個）是 `USER_SRP_AUTH`、`USER_PASSWORD_AUTH`、`ADMIN_USER_PASSWORD_AUTH` 的組合，module 另外加上 refresh token；`callback_urls`、`logout_urls`、`scopes` 不能給。兩種都有：`access_token_minutes`、`id_token_minutes` 5–1440（預設 60）；`refresh_token_days` 1–3650（預設 30）。 |
+| `clients` | `map(object)` | 無 | 是 | client 名稱（1–128 字元，限英數字、`_`、`-`）對應 app client。`type`（預設 `public`）：`public` 沒有 client secret，只用 authorization code flow 加 PKCE，需要 `domain_prefix`；`confidential` 有 client secret，不用 OAuth，給在伺服器端直接呼叫 Cognito API 的後端用。`public` 的欄位：`callback_urls`（至少一個）、`logout_urls`，都必須是 `https://`，只有 `http://localhost` 例外；`scopes`（至少一個）是 `openid`、`email`、`profile` 或 `<resource server>/<scope>`。`confidential` 的欄位：`auth_flows`（至少一個）是 `USER_SRP_AUTH`、`USER_PASSWORD_AUTH`、`ADMIN_USER_PASSWORD_AUTH` 的組合，module 另外加上 refresh token；`callback_urls`、`logout_urls`、`scopes` 不能給。兩種都有：`access_token_minutes`、`id_token_minutes` 5–1440（預設 60）；`refresh_token_days` 1–3650（預設 30）；`write_attributes` 是使用者能用自己的 access token（`UpdateUserAttributes`）改的屬性，不給時（`null`）照 Cognito 預設，所有可寫的屬性都能改，給了就只能改清單裡的，至少一個，值是 OIDC 標準屬性（例如 `name`、`email`、`email_verified`），不能用 `custom:`（module 沒有自訂屬性）。 |
 | `groups` | `map(object)` | `{}` | 否 | 使用者群組，key 是群組名稱（1–128 字元，可用 Unicode 的字母、組合符號、符號、數字與標點，不能有空白），預設 `{}`。欄位：`description`（最多 2048 字元）、`precedence`（0–2147483647 的整數，數字越小優先權越高；使用者同時在多個群組時，AWS 依這個值決定用哪個群組的 IAM role，這個 module 不設 role）。使用者所屬的群組會出現在 ID token 與 access token 的 `cognito:groups` claim。 |
 | `tags` | `map(string)` | `{}` | 否 | user pool 的 tag；`Name` 由 module 加上。 |
 
