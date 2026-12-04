@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/libterty/infra-platform/compare/cognito-user-pool-v0.2.0...cognito-user-pool-v0.3.0) (2026-12-04)
+
+
+### Features
+
+* **cognito-user-pool:** create user groups on the pool ([#326](https://github.com/libterty/infra-platform/issues/326)) ([74a7d90](https://github.com/libterty/infra-platform/commit/74a7d9075c88c2fae7b10ce8972ac9e0335b0e61))
+
 ## [0.2.0](https://github.com/libterty/infra-platform/compare/cognito-user-pool-v0.1.0...cognito-user-pool-v0.2.0) (2026-12-03)
 
 
