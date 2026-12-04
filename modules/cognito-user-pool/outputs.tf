@@ -18,6 +18,11 @@ output "client_ids" {
   value       = { for k, c in aws_cognito_user_pool_client.this : k => c.id }
 }
 
+output "group_names" {
+  description = "`groups` 建立的群組名稱清單，依名稱排序；沒有群組時是空的清單。"
+  value       = [for g in aws_cognito_user_group.this : g.name]
+}
+
 output "client_secrets" {
   description = "`confidential` client 的名稱對應 client secret（sensitive）；沒有 `confidential` client 時是空的 map。"
   value       = { for k, c in aws_cognito_user_pool_client.this : k => c.client_secret if var.clients[k].type == "confidential" }

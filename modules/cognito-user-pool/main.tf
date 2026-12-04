@@ -83,6 +83,16 @@ resource "aws_cognito_resource_server" "this" {
   }
 }
 
+# No role_arn: the module has no identity pool, so a group's IAM role would never be assumed.
+resource "aws_cognito_user_group" "this" {
+  for_each = var.groups
+
+  name         = each.key
+  user_pool_id = aws_cognito_user_pool.this.id
+  description  = each.value.description
+  precedence   = each.value.precedence
+}
+
 resource "aws_cognito_user_pool_client" "this" {
   for_each = var.clients
 

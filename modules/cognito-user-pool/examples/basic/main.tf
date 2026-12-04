@@ -34,6 +34,11 @@ module "auth" {
     }
   }
 
+  # The admin API checks the cognito:groups claim of the access token.
+  groups = {
+    admin = { description = "Can use the admin API", precedence = 0 }
+  }
+
   tags = {
     Project = "alpha"
   }
@@ -45,4 +50,8 @@ output "issuer_url" {
 
 output "client_ids" {
   value = module.auth.client_ids
+}
+
+output "group_names" {
+  value = module.auth.group_names
 }
