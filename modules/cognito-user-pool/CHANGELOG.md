@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/libterty/infra-platform/compare/cognito-user-pool-v0.3.0...cognito-user-pool-v0.4.0) (2026-12-04)
+
+
+### Features
+
+* **cognito-user-pool:** let clients limit which attributes users can change ([#330](https://github.com/libterty/infra-platform/issues/330)) ([5fbb169](https://github.com/libterty/infra-platform/commit/5fbb169344ff75418744fce81665982ef705eed1)), closes [#329](https://github.com/libterty/infra-platform/issues/329)
+
 ## [0.3.0](https://github.com/libterty/infra-platform/compare/cognito-user-pool-v0.2.0...cognito-user-pool-v0.3.0) (2026-12-04)
 
 
