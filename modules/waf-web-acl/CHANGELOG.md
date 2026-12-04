@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/libterty/infra-platform/compare/waf-web-acl-v0.2.0...waf-web-acl-v0.3.0) (2026-12-04)
+
+
+### Features
+
+* **waf-web-acl:** add rate limits that count only some paths ([#325](https://github.com/libterty/infra-platform/issues/325)) ([8915d6d](https://github.com/libterty/infra-platform/commit/8915d6d36368695ce9949f3960a073990d766659))
+
 ## [0.2.0](https://github.com/libterty/infra-platform/compare/waf-web-acl-v0.1.1...waf-web-acl-v0.2.0) (2026-10-28)
 
 
